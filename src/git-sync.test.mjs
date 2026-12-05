@@ -164,6 +164,52 @@ test('pull merges ideas.json even when both sides changed the same lines', async
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).ideas, [{ id: 'a', summary: 'Lokal', updatedAt: '3' }]);
 });
 
+test('pull merges large UTF-8 snapshots without losing the local edit or incoming digest', async () => {
+  const { work, file, clone } = repository();
+  const other = clone('other');
+  const body = 'ä€'.repeat(240_000);
+  const original = { id: 'a', text: body, summary: '', updatedAt: '1' };
+  const initial = ideas(original);
+  assert.ok(initial.length < 1024 * 1024);
+  assert.ok(Buffer.byteLength(initial) > 1024 * 1024);
+  writeFileSync(file, initial);
+  await commitAndPush(file);
+  git(other, 'pull');
+
+  const digest = { id: 'digest', summary: 'Neu', updatedAt: '2' };
+  writeFileSync(join(other, 'ideas.json'), ideas(digest, original));
+  git(other, 'commit', '-am', 'Digest');
+  git(other, 'push');
+  const edited = { ...original, summary: 'Analysiert', updatedAt: '3' };
+  writeFileSync(file, ideas(edited));
+
+  assert.deepEqual(await pullRemote(file), { upstream: 'origin/main', pulled: 1, merged: true });
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).ideas, [digest, edited]);
+  assert.equal(git(work, 'status', '--porcelain'), '');
+});
+
+test('pull reports a malformed merge-base snapshot instead of treating it as missing', async () => {
+  const { work, file, clone } = repository();
+  writeFileSync(file, '{ kaputt');
+  git(work, 'commit', '-am', 'Kaputte Basis');
+  git(work, 'push');
+  const other = clone('other');
+
+  writeFileSync(file, ideas({ id: 'lokal' }));
+  git(work, 'commit', '-am', 'Lokal');
+  const head = git(work, 'rev-parse', 'HEAD');
+  writeFileSync(join(other, 'ideas.json'), ideas({ id: 'remote' }));
+  git(other, 'commit', '-am', 'Remote');
+  git(other, 'push');
+
+  const result = await pullRemote(file);
+  assert.equal(result.pulled, 0);
+  assert.ok(result.error);
+  assert.equal(git(work, 'rev-parse', 'HEAD'), head);
+  assert.equal(readFileSync(file, 'utf8'), ideas({ id: 'lokal' }));
+  assert.equal(git(work, 'status', '--porcelain'), '');
+});
+
 test('pull aborts when another file conflicts and leaves an unreadable ideas.json alone', async () => {
   const { work, file, clone } = repository();
   const other = clone('other');
