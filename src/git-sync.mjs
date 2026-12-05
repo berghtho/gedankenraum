@@ -11,11 +11,11 @@ const COMMIT_MESSAGE = 'Gedankenraum: ideas.json aktualisiert';
 const MERGE_MESSAGE = 'Gedankenraum: ideas.json zusammengeführt';
 const OWN_SUBJECTS = new Set([COMMIT_MESSAGE, MERGE_MESSAGE]);
 
-function git(args, cwd, timeout = 15_000) {
+function git(args, cwd, timeout = 15_000, maxBuffer = 1024 * 1024) {
   return new Promise((resolveRun, rejectRun) => {
     // Ohne Terminal darf Git nicht auf eine Passworteingabe warten; die Anmeldung übernimmt der Credential Helper.
     execFile('git', args, {
-      cwd, timeout, windowsHide: true, maxBuffer: 1024 * 1024, encoding: 'utf8',
+      cwd, timeout, windowsHide: true, maxBuffer, encoding: 'utf8',
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     }, (error, stdout, stderr) => {
       if (!error) return resolveRun(stdout);
@@ -78,11 +78,14 @@ export async function pullRemote(filePath, fetchTimeout = 15_000) {
 async function mergeUpstream(filePath) {
   const cwd = dirname(filePath);
   const name = basename(filePath);
-  const read = async (revision) => JSON.parse(await git(['show', `${revision}:./${name}`], cwd));
+  // Der JSON-Merge braucht den vollständigen Blob; nur dafür gilt das Ausgabelimit nicht.
+  const read = async (revision) => JSON.parse(await git(['show', `${revision}:./${name}`], cwd, undefined, Infinity));
   const base = (await git(['merge-base', 'HEAD', '@{u}'], cwd)).trim();
   // Erst lesen, dann mergen: Ist ein Stand kein gültiges JSON, bleibt das Repository unberührt.
   const [ours, theirs] = await Promise.all([read('HEAD'), read('@{u}')]);
-  const merged = mergeStates(await read(base).catch(() => null), ours, theirs);
+  // Nur eine tatsächlich fehlende Datei ist eine leere Basis. Lese- und JSON-Fehler abbrechen.
+  const baseEntry = await git(['--literal-pathspecs', 'ls-tree', '-z', base, '--', name], cwd);
+  const merged = mergeStates(baseEntry ? await read(base) : null, ours, theirs);
   // Vor dem Merge abfragen: Bei einem Textkonflikt führt ls-files die Datei einmal pro Stage auf.
   const own = (await git(['ls-files', '--full-name', '--', name], cwd)).trim();
   let failure = null;
